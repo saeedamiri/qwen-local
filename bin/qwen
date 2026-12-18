@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# qwen: start llama-server (Qwen) if needed, then open OpenCode against it.
+# Usage: qwen [opencode args...]
+# Env overrides:
+#   QWEN_HF       Hugging Face repo[:quant] (default: ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M)
+#   QWEN_MODEL    Path to local .gguf file (overrides QWEN_HF)
+#   QWEN_MMPROJ   Optional path to local mmproj .gguf file (used with QWEN_MODEL)
+#   QWEN_CTX      Context size (default: 131072; set 300000 on 32GB+ machines)
+#   QWEN_NGL      GPU layers to offload (default: 99)
+#   QWEN_PORT     Server port (default: 8080)
+#   QWEN_KEEP     Set to 1 to keep llama-server running after exiting OpenCode
+#   LLAMA_SERVER  Explicit path to llama-server binary
+set -euo pipefail
+
+QWEN_HF="${QWEN_HF:-ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M}"
+QWEN_MODEL="${QWEN_MODEL:-}"
+QWEN_MMPROJ="${QWEN_MMPROJ:-}"
+QWEN_CTX="${QWEN_CTX:-131072}"
+QWEN_NGL="${QWEN_NGL:-99}"
+QWEN_PORT="${QWEN_PORT:-8080}"
+QWEN_KEEP="${QWEN_KEEP:-}"
+LLAMA_BIN="${LLAMA_SERVER:-$(command -v llama-server || true)}"
+
+if [[ -z "$LLAMA_BIN" || ! -x "$LLAMA_BIN" ]]; then
+  echo "Error: llama-server not found. Install llama.cpp or set LLAMA_SERVER." >&2
+  exit 1
+fi
+
+if ! command -v opencode >/dev/null 2>&1; then
+  echo "Error: opencode not found. Install with: npm install -g opencode-ai" >&2
+  exit 1
+fi
+
+STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/qwen"
+mkdir -p "$STATE_DIR"
+BASE_URL="http://127.0.0.1:${QWEN_PORT}"
+
+server_ready() {
+  curl -fsS --max-time 2 "${BASE_URL}/health" >/dev/null 2>&1
+}
+
+STARTED_PID=""
+cleanup() {
+  if [[ -n "$STARTED_PID" && -z "$QWEN_KEEP" ]]; then
+    kill "$STARTED_PID" 2>/dev/null || true
+    wait "$STARTED_PID" 2>/dev/null || true
+    echo "llama-server stopped." >&2
+  fi
+}
+trap cleanup EXIT INT TERM
+
+if ! server_ready; then
+  SRV_ARGS=()
+  if [[ -n "$QWEN_MODEL" ]]; then
+    SRV_ARGS+=(-m "$QWEN_MODEL")
+    if [[ -n "$QWEN_MMPROJ" ]]; then
+      SRV_ARGS+=(--mmproj "$QWEN_MMPROJ")
+    fi
+    echo "Starting llama-server (model=${QWEN_MODEL}, ctx=${QWEN_CTX}) ..."
+  else
+    SRV_ARGS+=(-hf "$QWEN_HF")
+    echo "Starting llama-server (hf=${QWEN_HF}, ctx=${QWEN_CTX}) ... first run downloads & loads the model."
+  fi
+
+  SRV_ARGS+=(
+    --alias qwen --jinja
+    -c "$QWEN_CTX" -ngl "$QWEN_NGL" -fa on -ctk q8_0 -ctv q8_0
+    --host 127.0.0.1 --port "$QWEN_PORT"
+  )
+
+  "$LLAMA_BIN" "${SRV_ARGS[@]}" >"${STATE_DIR}/server.out.log" 2>"${STATE_DIR}/server.err.log" &
+  STARTED_PID=$!
+
+  DEADLINE=$((SECONDS + 900))
+  while ! server_ready; do
+    if ! kill -0 "$STARTED_PID" 2>/dev/null; then
+      echo "Error: llama-server exited early. See ${STATE_DIR}/server.err.log" >&2
+      exit 1
+    fi
+    if (( SECONDS > DEADLINE )); then
+      echo "Error: timed out waiting for llama-server. See ${STATE_DIR}/server.err.log" >&2
+      exit 1
+    fi
+    sleep 2
+  done
+fi
+
+export OPENCODE_CONFIG="${STATE_DIR}/opencode.json"
+OC_ARGS=()
+if [[ $# -eq 0 ]] && opencode --help 2>&1 | grep -q -- '--standalone'; then
+  OC_ARGS+=(--standalone)
+fi
+
+opencode "${OC_ARGS[@]}" "$@"
