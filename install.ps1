@@ -1,8 +1,11 @@
 # One-line Windows installer for qwen-local
-# Usage (from clone): .\install.ps1 [-Force]
+# Usage (from clone): .\install.ps1 [-Force|-McpOnly|-MuseOnly|-LaunchersOnly]
 # Usage (remote):     irm https://raw.githubusercontent.com/saeedamiri/qwen-local/main/install.ps1 | iex
 param(
     [switch]$Force,
+    [switch]$McpOnly,
+    [switch]$MuseOnly,
+    [switch]$LaunchersOnly,
     [string]$Repo = 'saeedamiri/qwen-local',
     [string]$Branch = 'main'
 )
@@ -12,6 +15,54 @@ $binDir   = Join-Path $env:USERPROFILE '.local\bin'
 $stateDir = Join-Path $env:USERPROFILE '.local\share\qwen'
 $mcpDir   = Join-Path $stateDir 'mcp'
 $sxDir    = Join-Path $stateDir 'searxng'
+$cfgPath  = Join-Path $stateDir 'opencode.json'
+
+if ($McpOnly) {
+    if (-not (Test-Path -LiteralPath $cfgPath)) {
+        throw "No existing Qwen configuration at $cfgPath. Run the installer first."
+    }
+    $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+    if (-not $cfg.mcp) {
+        throw "The Qwen configuration has no MCP servers."
+    }
+    if (-not $cfg.mcp.PSObject.Properties['servers']) {
+        # OpenCode v2 ignores protocol pins in the old top-level MCP layout.
+        $servers = $cfg.mcp
+        foreach ($property in $servers.PSObject.Properties) {
+            $server = $property.Value
+            if ($server.PSObject.Properties['enabled']) {
+                $server | Add-Member -NotePropertyName 'disabled' -NotePropertyValue (-not $server.enabled) -Force
+                $server.PSObject.Properties.Remove('enabled')
+            }
+        }
+        $cfg.mcp = [pscustomobject]@{ servers = $servers }
+    }
+    foreach ($name in 'excel', 'markitdown') {
+        $server = $cfg.mcp.servers.$name
+        if ($server -and $server.type -eq 'local') {
+            # A fresh legacy handshake avoids the race in OpenCode's automatic protocol probe.
+            if ($server.protocol -ne 'legacy') {
+                $server | Add-Member -NotePropertyName 'protocol' -NotePropertyValue 'legacy' -Force
+            }
+            if (-not $server.timeout) {
+                $server | Add-Member -NotePropertyName 'timeout' -NotePropertyValue ([pscustomobject]@{ startup = 60000 }) -Force
+            } elseif ($server.timeout -is [pscustomobject] -and -not $server.timeout.startup) {
+                $server.timeout | Add-Member -NotePropertyName 'startup' -NotePropertyValue 60000 -Force
+            }
+        }
+    }
+    $json = $cfg | ConvertTo-Json -Depth 100
+    $tempPath = "$cfgPath.$([guid]::NewGuid()).tmp"
+    try {
+        [IO.File]::WriteAllText($tempPath, $json + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+        [IO.File]::Replace($tempPath, $cfgPath, [System.Management.Automation.Language.NullString]::Value)
+    } finally {
+        if (Test-Path -LiteralPath $tempPath) { Remove-Item -LiteralPath $tempPath -Force }
+    }
+    Write-Host "Updated MCP configuration in $cfgPath" -ForegroundColor Green
+    return
+}
+
 New-Item -ItemType Directory -Force $binDir, $mcpDir, $sxDir | Out-Null
 
 $scriptRoot = $PSScriptRoot
@@ -28,13 +79,33 @@ function Install-Asset($relPath, $destPath) {
 }
 
 Write-Host "Installing qwen-local..." -ForegroundColor Cyan
+if (($MuseOnly -or $LaunchersOnly) -and -not (Test-Path -LiteralPath $cfgPath)) {
+    throw "No existing Qwen configuration at $cfgPath. Run the full installer first."
+}
+Install-Asset 'bin\localai-main.ps1'        (Join-Path $binDir 'localai-main.ps1')
+Install-Asset 'bin\localai.cmd'             (Join-Path $binDir 'localai.cmd')
+Install-Asset 'bin\muse.cmd'                (Join-Path $binDir 'muse.cmd')
+if ($MuseOnly) {
+    Write-Host 'Installed muse and localai alongside your existing qwen command.' -ForegroundColor Green
+    return
+}
+if ($LaunchersOnly) {
+    $previousLauncher = Join-Path $binDir 'qwen-main.ps1'
+    $backupLauncher = Join-Path $binDir 'qwen-main.ps1.pre-localai.bak'
+    if ((Test-Path -LiteralPath $previousLauncher) -and -not (Test-Path -LiteralPath $backupLauncher)) {
+        Copy-Item -LiteralPath $previousLauncher -Destination $backupLauncher
+    }
+}
 Install-Asset 'bin\qwen.cmd'                (Join-Path $binDir 'qwen.cmd')
 Install-Asset 'bin\qwen-main.ps1'           (Join-Path $binDir 'qwen-main.ps1')
+if ($LaunchersOnly) {
+    Write-Host 'Installed the shared launchers. Existing model and MCP configuration preserved.' -ForegroundColor Green
+    return
+}
 Install-Asset 'mcp\websearch_fallback.py'   (Join-Path $mcpDir 'websearch_fallback.py')
 Install-Asset 'searxng\docker-compose.yml'  (Join-Path $sxDir 'docker-compose.yml')
 Install-Asset 'searxng\settings.yml'        (Join-Path $sxDir 'settings.yml')
 
-$cfgPath = Join-Path $stateDir 'opencode.json'
 if ($Force -or -not (Test-Path $cfgPath)) {
     $tplPath = Join-Path $stateDir 'opencode.template.json'
     Install-Asset 'config\opencode.template.json' $tplPath
@@ -70,4 +141,4 @@ if (-not (Get-Command llama-server.exe -ErrorAction SilentlyContinue) -and -not 
     Write-Host "Missing: llama-server.exe. Install llama.cpp (e.g. winget install ggml.llamacpp) or add it to PATH." -ForegroundColor Yellow
 }
 
-Write-Host "`nDone! Open a new PowerShell window in a project folder and run: qwen" -ForegroundColor Green
+Write-Host "`nDone! Open a new PowerShell window in a project folder and run: qwen or muse" -ForegroundColor Green

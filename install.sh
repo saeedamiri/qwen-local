@@ -41,7 +41,9 @@ install_asset() {
 
 echo "Installing qwen-local..."
 install_asset "bin/qwen"                   "${BIN_DIR}/qwen"
-chmod +x "${BIN_DIR}/qwen"
+install_asset "bin/muse"                   "${BIN_DIR}/muse"
+install_asset "bin/localai"                "${BIN_DIR}/localai"
+chmod +x "${BIN_DIR}/qwen" "${BIN_DIR}/muse" "${BIN_DIR}/localai"
 install_asset "mcp/websearch_fallback.py"  "${MCP_DIR}/websearch_fallback.py"
 install_asset "searxng/docker-compose.yml" "${SX_DIR}/docker-compose.yml"
 install_asset "searxng/settings.yml"       "${SX_DIR}/settings.yml"
@@ -90,4 +92,4 @@ case ":$PATH:" in
 esac
 
 echo ""
-echo "Done! Open a terminal in a project folder and run: qwen"
+echo "Done! Open a terminal in a project folder and run: qwen or muse"

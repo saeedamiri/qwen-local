@@ -26,20 +26,23 @@
     "auto": true
   },
   "mcp": {
-    "markitdown": {
-      "type": "local",
-      "command": ["uvx", "markitdown-mcp"],
-      "enabled": true
-    },
-    "excel": {
-      "type": "local",
-      "command": ["uvx", "excel-mcp-server", "stdio"],
-      "enabled": true
-    },
-    "websearch-fallback": {
-      "type": "local",
-      "command": ["uv", "run", "--script", "__WEBSEARCH_SCRIPT__"],
-      "enabled": true
+    "servers": {
+      "markitdown": {
+        "type": "local",
+        "command": ["uvx", "markitdown-mcp"],
+        "protocol": "legacy",
+        "timeout": { "startup": 60000 }
+      },
+      "excel": {
+        "type": "local",
+        "command": ["uvx", "excel-mcp-server", "stdio"],
+        "protocol": "legacy",
+        "timeout": { "startup": 60000 }
+      },
+      "websearch-fallback": {
+        "type": "local",
+        "command": ["uv", "run", "--script", "__WEBSEARCH_SCRIPT__"]
+      }
     }
   }
 }
