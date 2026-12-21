@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Usage: localai qwen|muse [--context tokens | --default-context tokens] [opencode args...]
+set -euo pipefail
+
+if [[ $# -eq 0 || ( "$1" != qwen && "$1" != muse ) ]]; then
+  echo 'Usage: localai qwen|muse [--context tokens | --default-context tokens] [opencode args...]' >&2
+  exit 1
+fi
+MODEL_NAME="$1"
+shift
+CONTEXT_OVERRIDE=''
+SAVE_DEFAULT=0
+case "${1:-}" in
+  --context|--default-context)
+    if [[ "$1" == --default-context ]]; then SAVE_DEFAULT=1; fi
+    if [[ $# -lt 2 || -z "$2" ]]; then echo "Error: specify a token count after $1." >&2; exit 1; fi
+    CONTEXT_OVERRIDE="$2"
+    shift 2
+    ;;
+  --context=*|--default-context=*)
+    if [[ "$1" == --default-context=* ]]; then SAVE_DEFAULT=1; fi
+    CONTEXT_OVERRIDE="${1#*=}"
+    if [[ -z "$CONTEXT_OVERRIDE" ]]; then echo 'Error: specify a token count.' >&2; exit 1; fi
+    shift
+    ;;
+esac
+
+STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/qwen"
+CONFIG_PATH="$STATE_DIR/opencode.json"
+CONTEXT_FILE="$STATE_DIR/$MODEL_NAME.context"
+LLAMA_BIN="${LLAMA_SERVER:-$(command -v llama-server || true)}"
+if [[ ! -f "$CONFIG_PATH" ]]; then
+  echo "Error: OpenCode configuration missing at $CONFIG_PATH. Run the installer first." >&2
+  exit 1
+fi
+if [[ -n "$CONTEXT_OVERRIDE" ]] && { [[ ! "$CONTEXT_OVERRIDE" =~ ^[1-9][0-9]*$ ]] || (( CONTEXT_OVERRIDE < 2 )); }; then
+  echo 'Error: invalid context size.' >&2
+  exit 1
+fi
+if [[ "$SAVE_DEFAULT" == 1 ]]; then
+  if [[ $# -gt 0 ]]; then echo 'Error: --default-context sets the saved default; run the launcher separately to start OpenCode.' >&2; exit 1; fi
+  printf '%s\n' "$CONTEXT_OVERRIDE" > "$CONTEXT_FILE"
+  echo "Saved default context for $MODEL_NAME: $CONTEXT_OVERRIDE tokens."
+  exit 0
+fi
+SAVED_CONTEXT=''
+if [[ -f "$CONTEXT_FILE" ]]; then read -r SAVED_CONTEXT < "$CONTEXT_FILE"; fi
+if [[ -z "$LLAMA_BIN" || ! -x "$LLAMA_BIN" ]]; then
+  echo 'Error: llama-server not found. Install llama.cpp or set LLAMA_SERVER.' >&2
+  exit 1
+fi
+if ! command -v opencode >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1; then
+  echo 'Error: OpenCode and Node.js must be installed and on PATH.' >&2
+  exit 1
+fi
+
+SRV_ARGS=()
+if [[ "$MODEL_NAME" == muse ]]; then
+  MODEL_DIR="${MUSE_DIR:-$STATE_DIR/models/muse-glimmer-1.5}"
+  MODEL="$MODEL_DIR/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+  MMPROJ="$MODEL_DIR/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf"
+  DRAFT="$MODEL_DIR/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+  CTX="${MUSE_CTX:-${SAVED_CONTEXT:-65536}}"
+  PORT="${MUSE_PORT:-8081}"
+  NGL="${MUSE_NGL:-99}"
+  KEEP="${MUSE_KEEP:-}"
+  DISPLAY_NAME='Muse Glimmer 1.5 30B'
+  LOG_PREFIX=muse-server
+  REQUIRED_FILES=("$MODEL" "$MMPROJ")
+  SRV_ARGS+=(-m "$MODEL" --mmproj "$MMPROJ" -np 1 -ctk f16 -ctv f16)
+  if [[ "${MUSE_DFLASH:-1}" != 0 ]]; then
+    REQUIRED_FILES+=("$DRAFT")
+    SRV_ARGS+=(-md "$DRAFT" --spec-type draft-dflash2 --spec-draft-n-max 15 -ngld "$NGL")
+  fi
+  for file in "${REQUIRED_FILES[@]}"; do
+    if [[ ! -f "$file" ]]; then
+      echo "Error: Muse model file missing: $file. Download meta-models/Muse-Glimmer-1.5-30B-GGUF to $MODEL_DIR." >&2
+      exit 1
+    fi
+  done
+else
+  HF="${QWEN_HF:-ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M}"
+  CONFIGURED_CTX=$(node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8").replace(/^\uFEFF/, "")); console.log(c.provider?.qwen?.models?.qwen?.limit?.context ?? c.providers?.qwen?.models?.qwen?.limit?.context ?? 131072)' "$CONFIG_PATH")
+  CTX="${QWEN_CTX:-${SAVED_CONTEXT:-$CONFIGURED_CTX}}"
+  PORT="${QWEN_PORT:-8080}"
+  NGL="${QWEN_NGL:-99}"
+  KEEP="${QWEN_KEEP:-}"
+  DISPLAY_NAME='Local Qwen'
+  LOG_PREFIX=server
+  MODEL="${QWEN_MODEL:-}"
+  MMPROJ="${QWEN_MMPROJ:-}"
+  if [[ -z "$MODEL" && -z "${QWEN_HF:-}" ]]; then
+    SNAPSHOTS="${HF_HUB_CACHE:-${HF_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/huggingface}/hub}/models--ggml-org--Qwen4-35B-A3B-GGUF/snapshots"
+    for snapshot in "$SNAPSHOTS"/*; do
+      if [[ -f "$snapshot/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" ]]; then
+        MODEL="$snapshot/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
+        if [[ -z "$MMPROJ" && -f "$snapshot/mmproj-Qwen4-35B-A3B-Q8_0.gguf" ]]; then
+          MMPROJ="$snapshot/mmproj-Qwen4-35B-A3B-Q8_0.gguf"
+        fi
+        break
+      fi
+    done
+  fi
+  if [[ -n "$MODEL" ]]; then
+    SRV_ARGS+=(-m "$MODEL")
+    if [[ -n "$MMPROJ" ]]; then SRV_ARGS+=(--mmproj "$MMPROJ"); fi
+  else
+    SRV_ARGS+=(-hf "$HF")
+  fi
+  SRV_ARGS+=(-ctk q8_0 -ctv q8_0)
+fi
+CTX="${CONTEXT_OVERRIDE:-$CTX}"
+if [[ ! "$CTX" =~ ^[1-9][0-9]*$ || ! "$PORT" =~ ^[1-9][0-9]*$ ]] || (( CTX < 2 || PORT > 65535 )); then
+  echo 'Error: invalid context size or server port.' >&2
+  exit 1
+fi
+BASE_URL="http://127.0.0.1:$PORT"
+SRV_ARGS+=(--alias "$MODEL_NAME" --jinja -c "$CTX" -ngl "$NGL" -fa on --host 127.0.0.1 --port "$PORT")
+
+server_ready() {
+  curl -fsS --max-time 2 "$BASE_URL/health" >/dev/null 2>&1
+}
+
+STARTED_PID=''
+READY=0
+cleanup() {
+  if [[ -n "$STARTED_PID" && ( "$READY" == 0 || -z "$KEEP" ) ]]; then
+    kill "$STARTED_PID" 2>/dev/null || true
+    wait "$STARTED_PID" 2>/dev/null || true
+    echo 'llama-server stopped.' >&2
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if ! server_ready; then
+  echo "Starting $DISPLAY_NAME (context=$CTX, port=$PORT) ..."
+  "$LLAMA_BIN" "${SRV_ARGS[@]}" >"$STATE_DIR/$LOG_PREFIX.out.log" 2>"$STATE_DIR/$LOG_PREFIX.err.log" &
+  STARTED_PID=$!
+  DEADLINE=$((SECONDS + 900))
+  while ! server_ready; do
+    if ! kill -0 "$STARTED_PID" 2>/dev/null; then
+      echo "Error: llama-server exited early. See $STATE_DIR/$LOG_PREFIX.err.log" >&2
+      exit 1
+    fi
+    if (( SECONDS > DEADLINE )); then
+      echo "Error: timed out waiting for llama-server. See $STATE_DIR/$LOG_PREFIX.err.log" >&2
+      exit 1
+    fi
+    sleep 2
+  done
+fi
+if ! curl -fsS --max-time 5 "$BASE_URL/v1/models" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); process.exit(d.data.some(m=>m.id===process.argv[1]||m.aliases?.includes(process.argv[1]))?0:1)' "$MODEL_NAME"; then
+  echo "Error: the server on port $PORT does not serve '$MODEL_NAME'. Stop it or select another port." >&2
+  exit 1
+fi
+ACTUAL_CONTEXT=$(curl -fsS --max-time 5 "$BASE_URL/props" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.default_generation_settings?.n_ctx ?? 0)')
+if (( ACTUAL_CONTEXT > 0 && ( ACTUAL_CONTEXT < CTX || ACTUAL_CONTEXT > CTX + 255 ) )); then
+  echo "Error: the server on port $PORT has a $ACTUAL_CONTEXT-token context, but $CTX was requested. Exit its current session and relaunch with --context $CTX." >&2
+  exit 1
+fi
+READY=1
+
+# Keep the common MCP settings and select the local provider for this process.
+export OPENCODE_CONFIG="$CONFIG_PATH"
+export OPENCODE_CONFIG_CONTENT
+OPENCODE_CONFIG_CONTENT=$(node -e 'const [id,name,base,ctx] = process.argv.slice(1); console.log(JSON.stringify({model:`${id}/${id}`,provider:{[id]:{npm:"@ai-sdk/openai-compatible",name:`${name} (llama.cpp)`,options:{baseURL:`${base}/v1`,apiKey:"none"},models:{[id]:{name,tool_call:true,modalities:{input:["text","image"],output:["text"]},limit:{context:Number(ctx),output:Math.min(16384,Number(ctx)-1)}}}}}}))' "$MODEL_NAME" "$DISPLAY_NAME" "$BASE_URL" "$CTX")
+OC_ARGS=()
+EXPLICIT_SERVER=0
+for arg in "$@"; do
+  case "$arg" in --standalone|--server|--server=*) EXPLICIT_SERVER=1 ;; esac
+done
+if [[ "$EXPLICIT_SERVER" == 0 ]] && [[ "$(opencode --help 2>&1)" == *--standalone* ]]; then
+  OC_ARGS+=(--standalone)
+fi
+opencode "${OC_ARGS[@]}" "$@"

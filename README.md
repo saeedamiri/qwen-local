@@ -1,10 +1,10 @@
 # qwen-local
 
-Run **Qwen** locally from your terminal with a single command (`qwen`) using **llama.cpp**, **OpenCode**, and local **MCP tools** (PDF/Office reading, Excel workbooks, and DuckDuckGo / optional SearXNG fallback web search) — on **Windows, macOS, and Linux**.
+Run **Qwen** or **Muse Glimmer** locally from your terminal with `qwen`, `muse`, or `localai <model>` using **llama.cpp**, **OpenCode**, and local **MCP tools** (PDF/Office reading, Excel workbooks, and DuckDuckGo / optional SearXNG fallback web search) — on **Windows, macOS, and Linux**.
 
 - **Private by default:** Prompts, code, and documents stay on `127.0.0.1` (`llama-server`). Session sharing is disabled.
 - **Auto-compaction:** Handled by OpenCode when long conversations approach the context limit.
-- **Clean lifecycle:** `qwen` starts `llama-server` on demand and stops it automatically when you exit OpenCode (unless `QWEN_KEEP=1`).
+- **Clean lifecycle:** Each launcher starts `llama-server` on demand and stops the server it started when you exit OpenCode (unless `QWEN_KEEP=1` or `MUSE_KEEP=1`).
 - **Built-in document & fallback search tools:**
   - `markitdown-mcp` — PDF, Word, PowerPoint, and Excel to Markdown
   - `excel-mcp-server` — read and edit `.xlsx` workbooks
@@ -29,6 +29,18 @@ irm https://raw.githubusercontent.com/saeedamiri/qwen-local/main/install.ps1 | i
 ```
 *(Or clone this repo and run `.\install.ps1`.)*
 
+If an existing installation fails to connect to Excel or MarkItDown after an
+OpenCode update, run `.\install.ps1 -McpOnly` from the clone. This updates
+the MCP settings for OpenCode v2 and preserves your model, launcher, and
+other configuration. Restart OpenCode afterward.
+
+To add Muse and the unified `localai` command to an existing Windows Qwen
+installation, run `.\install.ps1 -MuseOnly` from the clone. This preserves
+your installed Qwen launcher and shared configuration. Use
+`.\install.ps1 -LaunchersOnly` to route all three commands through the shared
+launcher and adopt the same context options for `qwen`. The previous Qwen
+launcher is backed up as `qwen-main.ps1.pre-localai.bak`.
+
 ### macOS & Linux
 ```bash
 curl -fsSL https://raw.githubusercontent.com/saeedamiri/qwen-local/main/install.sh | bash
@@ -44,6 +56,54 @@ qwen
 ```
 
 On the first run, `llama-server` downloads and caches the default Qwen GGUF from Hugging Face, then launches OpenCode connected to `http://127.0.0.1:8080/v1`.
+
+### Muse Glimmer 1.5
+
+Use a recent llama.cpp build with Muse Glimmer 1.5 vision and DFlash-2 support
+(build 13550 or later was used for the Windows setup). Download the official
+INT4 GGUF package into the model directory first. On Windows:
+
+```powershell
+uvx hf download meta-models/Muse-Glimmer-1.5-30B-GGUF --local-dir "$env:USERPROFILE\.local\share\qwen\models\muse-glimmer-1.5"
+```
+
+On macOS/Linux:
+
+```bash
+uvx hf download meta-models/Muse-Glimmer-1.5-30B-GGUF --local-dir "${XDG_DATA_HOME:-$HOME/.local/share}/qwen/models/muse-glimmer-1.5"
+```
+
+Close the other local model first if GPU memory is limited. Then run:
+
+```bash
+muse
+# Or select a model through the shared launcher:
+localai muse
+localai qwen
+muse --context 262144
+localai muse --default-context 262144
+```
+
+Muse uses port 8081, a 65,536-token context, and its matching DFlash-2 draft
+model by default. Both launchers use the same OpenCode configuration and MCP
+servers. They select their provider dynamically for the OpenCode session.
+The separate ports prevent a running Qwen server from being mistaken for Muse.
+Use `--context <tokens>` before any OpenCode arguments to change the context
+for a launch. The matching OpenCode model limit is set automatically. Exit an
+existing server session before changing its context. `MUSE_CTX` and `QWEN_CTX`
+can set a default per shell. Use `--default-context <tokens>` to save a model's
+default across terminal sessions. This command updates the setting without
+launching OpenCode. A one-time `--context` takes priority, followed by the shell
+environment and the saved default.
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `MUSE_DIR` | `~/.local/share/qwen/models/muse-glimmer-1.5` | Directory containing the three official GGUF files |
+| `MUSE_CTX` | `65536` | Context window size |
+| `MUSE_NGL` | `99` | GPU layers to offload for both main and draft models |
+| `MUSE_PORT` | `8081` | Muse server port |
+| `MUSE_DFLASH` | `1` | Set to `0` to disable speculative decoding |
+| `MUSE_KEEP` | *(unset)* | Set to `1` to keep Muse running after OpenCode exits |
 
 ### Environment Overrides
 
