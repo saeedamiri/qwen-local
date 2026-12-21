@@ -151,4 +151,6 @@ Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
 
 ## License
 
-MIT
+Copyright (c) 2026 Saeed Amiri.
+
+Licensed under the [Apache License, Version 2.0](LICENSE) (`Apache-2.0`).
